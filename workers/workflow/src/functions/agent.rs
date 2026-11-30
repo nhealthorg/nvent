@@ -178,6 +178,39 @@ fn send_payload(
     payload
 }
 
+fn attach_images(
+    payload: &mut Value,
+    field: &str,
+    images: &[crate::types::AgentImageInput],
+) -> Result<(), WorkflowError> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    if images.len() > 8 || images.iter().map(|image| image.data.len()).sum::<usize>() > 12 * 1024 * 1024 {
+        return Err(WorkflowError::State("AGENT_IMAGE_LIMIT_EXCEEDED".to_string()));
+    }
+    let text = payload[field].as_str().ok_or_else(|| {
+        WorkflowError::State("AGENT_IMAGE_MESSAGE_INVALID".to_string())
+    })?;
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    for image in images {
+        if !matches!(image.mime.as_str(), "image/jpeg" | "image/png")
+            || image.data.is_empty()
+            || image.data.len() % 4 != 0
+            || !image.data.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        {
+            return Err(WorkflowError::State("AGENT_IMAGE_INVALID: expected JPEG/PNG base64 bytes".to_string()));
+        }
+        content.push(json!({ "type": "image", "mime": image.mime, "data": image.data }));
+    }
+    payload[field] = json!({
+        "role": "user",
+        "content": content,
+        "timestamp": crate::ids::now_ms(),
+    });
+    Ok(())
+}
+
 fn spawn_ids(response: &Value) -> Result<(String, Option<String>), WorkflowError> {
     let session_id = response
         .get("child_session_id")
@@ -748,7 +781,7 @@ pub async fn start_agent_task(
         run_record.agent_session_id.clone()
     };
     validate_folder(opts.folder.as_deref(), existing_session_id.is_some())?;
-    let (function_id, harness_payload) = if let Some(session_id) = existing_session_id.as_deref() {
+    let (function_id, mut harness_payload) = if let Some(session_id) = existing_session_id.as_deref() {
         if let (Some(agent_profile), Some(options_obj)) =
             (agent_profile.as_deref(), harness_options.as_object_mut())
         {
@@ -778,6 +811,18 @@ pub async fn start_agent_task(
             ),
         )
     };
+
+    let images: Vec<crate::types::AgentImageInput> = match &spec.images {
+        None => Vec::new(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            WorkflowError::State(format!("AGENT_IMAGE_INVALID: {error}"))
+        })?,
+    };
+    attach_images(
+        &mut harness_payload,
+        if existing_session_id.is_some() { "message" } else { "task" },
+        &images,
+    )?;
 
     tracing::info!(
         run_id = %run_id,
@@ -1554,6 +1599,36 @@ mod tests {
         assert!(super::message_stream_enabled(&task));
         task.message_stream_enabled = Some(false);
         assert!(!super::message_stream_enabled(&task));
+    }
+
+    #[test]
+    fn image_messages_preserve_text_and_native_image_blocks_for_spawn_and_send() {
+        let images = vec![crate::types::AgentImageInput {
+            mime: "image/jpeg".to_string(),
+            data: "/9j/2Q==".to_string(),
+        }];
+        for field in ["task", "message"] {
+            let mut payload = json!({ field: "Analyze boundaries", "model": "vision-model" });
+            super::attach_images(&mut payload, field, &images).unwrap();
+            assert_eq!(payload[field]["role"], "user");
+            assert_eq!(payload[field]["content"][0], json!({ "type": "text", "text": "Analyze boundaries" }));
+            assert_eq!(payload[field]["content"][1], json!({ "type": "image", "mime": "image/jpeg", "data": "/9j/2Q==" }));
+            assert!(payload[field]["timestamp"].is_number());
+            assert_eq!(payload["model"], "vision-model");
+        }
+    }
+
+    #[test]
+    fn text_only_messages_remain_strings_and_invalid_images_fail_explicitly() {
+        let mut payload = json!({ "task": "text" });
+        super::attach_images(&mut payload, "task", &[]).unwrap();
+        assert_eq!(payload["task"], "text");
+        for (mime, data) in [("text/plain", "AAAA"), ("image/jpeg", ""), ("image/png", "https://example.test/image.png")] {
+            let images = vec![crate::types::AgentImageInput { mime: mime.into(), data: data.into() }];
+            assert!(super::attach_images(&mut payload, "task", &images).is_err());
+        }
+        let images = vec![crate::types::AgentImageInput { mime: "image/jpeg".into(), data: "AAAA".into() }; 9];
+        assert!(super::attach_images(&mut payload, "task", &images).is_err());
     }
 
     #[test]

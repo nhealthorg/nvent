@@ -86,9 +86,15 @@ function extractJsonSchema(schema: unknown): Record<string, unknown> | undefined
   return undefined
 }
 
+export interface AgentImageInput {
+  mime: 'image/jpeg' | 'image/png'
+  data: string
+}
+
 export interface AgentInvocationSpec {
   prompt?: string
   input?: unknown
+  images?: AgentImageInput[]
   message?: string
   agent?: string | {
     id?: string
@@ -169,6 +175,7 @@ export interface AgentFailureResult {
 
 export interface WorkflowContext {
   readonly agentConcurrencyGroups: true
+  readonly agentImages: true
 
   /** Build serializable conditions for durable ctx.if branches. */
   cond: WorkflowConditionBuilder
@@ -1203,6 +1210,7 @@ export function defineWorkflow<
 
       const ctx: WorkflowContext = {
         agentConcurrencyGroups: true,
+        agentImages: true,
         cond: workflowConditionBuilder,
         value: createRunInputValueRef,
         node: async (id, spec) => {
@@ -1256,6 +1264,15 @@ export function defineWorkflow<
           // Handle executor
           if (spec.agent) {
             nodeDef.agent = spec.agent
+            if (isWorkflowValueRef(spec.agent.images)) {
+              nodeDef.agent = {
+                ...spec.agent,
+                images: {
+                  $wf_ref: spec.agent.images.$source === 'fanout_item' ? 'fanout_item' : spec.agent.images.$ref,
+                  $wf_path: spec.agent.images.$path ?? [],
+                },
+              }
+            }
             if (spec.agentOptions) nodeDef.agentOptions = spec.agentOptions
             if (spec.agentOptions?.concurrencyGroup) {
               const encodeGroupValue = (value: unknown) => isWorkflowValueRef(value)

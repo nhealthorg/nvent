@@ -113,6 +113,20 @@ describe('defineWorkflow compilation', () => {
     expect(plan.nodes.agent_agent.label).toBe('Agent')
   })
 
+  it('preserves image inputs and advertises native image transport', async () => {
+    const workflow = defineWorkflow({
+      name: 'image-agent',
+      async handler(_input, ctx) {
+        expect(ctx.agentImages).toBe(true)
+        const prepared = await ctx.call<{ images: Array<{ mime: 'image/jpeg', data: string }> }>('prepare-images', {})
+        return ctx.agent({ prompt: 'Check the series boundaries.', images: prepared.images })
+      },
+    })
+    const plan = await workflow.compile({})
+    expect(plan.nodes.agent_agent.agent.images).toEqual({ $wf_ref: 'node:prepare-images', $wf_path: ['images'] })
+    expect(plan.nodes.agent_agent.depends_on).toContain('prepare-images')
+  })
+
   it('distinguishes named agent nodes from workflow variables', async () => {
     const workflow = defineWorkflow({
       name: 'named-agent',

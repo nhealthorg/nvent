@@ -3513,6 +3513,22 @@ mod tests {
     }
 
     #[test]
+    fn resolve_agent_images_reads_node_results_before_image_validation() {
+        let def = three_node_def();
+        let record = fresh_record();
+        let spec: AgentInvocationSpec = serde_json::from_value(json!({
+            "prompt": "Check the boundaries.",
+            "images": { "$wf_ref": "node:plan", "$wf_path": ["images"] }
+        })).unwrap();
+        let images = json!([{ "mime": "image/jpeg", "data": "/9j/2Q==" }]);
+        let results = BTreeMap::from([("plan".to_string(), json!({ "images": images }))]);
+        let resolved: AgentInvocationSpec = resolve_agent_payload(
+            &spec, &def, &record, &json!({}), "read", None, &results,
+        ).unwrap();
+        assert_eq!(resolved.images, Some(images));
+    }
+
+    #[test]
     fn resolve_agent_options_resolves_runtime_model_in_reduce_body() {
         let mut def = three_node_def();
         let mut agent = NodeDef {
